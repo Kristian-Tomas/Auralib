@@ -55,9 +55,6 @@ header{
   transition:background .15s,color .15s,border-color .15s;
 }
 .chip.on{background:var(--amber-soft);border-color:var(--amber-deep);color:var(--amber)}
-.chip.tab{font-family:'Outfit',sans-serif;font-weight:600;font-size:13.5px}
-.chip.tab.on{background:var(--amber);color:#131208;border-color:var(--amber)}
-.chip.tab.on.sfx{background:var(--teal);border-color:var(--teal);color:#08211D}
 .rowlabel{flex:0 0 auto;align-self:center;font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--faint);padding-left:16px;margin-right:-6px}
 .toolline{display:flex;align-items:center;justify-content:space-between;padding:6px 16px 4px}
 #resultCount{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--faint)}
@@ -161,18 +158,13 @@ main{padding:4px 12px 24px}
 </header>
 
 <div class="rail">
-  <div class="chiprow" id="tabRow">
-    <button class="chip tab on" data-kind="music">Music</button>
-    <button class="chip tab" data-kind="sfx">Sound effects</button>
-    <button class="chip" id="attribChip" title="Only tracks that need no credit">No attribution needed</button>
-  </div>
-  <div class="chiprow"><span class="rowlabel" id="genreLabel">Genre</span><span id="genreChips" style="display:contents"></span></div>
-  <div class="chiprow" id="moodRow"><span class="rowlabel">Mood</span><span id="moodChips" style="display:contents"></span></div>
+  <div class="chiprow"><span class="rowlabel">Genre</span><span id="genreChips" style="display:contents"></span></div>
+  <div class="chiprow"><span class="rowlabel">Mood</span><span id="moodChips" style="display:contents"></span></div>
   <div class="toolline">
     <span id="resultCount"></span>
     <div class="sortwrap">
-      <label for="sort">Sort</label>
-      <select id="sort">
+      <button class="chip" id="attribChip" title="Only tracks that need no credit">No credit needed</button>
+      <select id="sort" aria-label="Sort tracks">
         <option value="pop">Most popular</option>
         <option value="az">Title A–Z</option>
         <option value="za">Title Z–A</option>
@@ -214,15 +206,21 @@ main{padding:4px 12px 24px}
 (() => {
 const $ = s => document.querySelector(s);
 const state = {
-  all: [], kind: 'music', genre: null, mood: null, noAttrib: false,
+  all: [], genre: null, mood: null, noAttrib: false,
   q: '', sort: 'pop', shown: 0, filtered: [], playingVid: null
 };
 const PAGE = 80;
-const MUSIC_GENRES = ["Alternative & Punk","Ambient","Children's","Cinematic","Classical","Country & Folk","Dance & Electronic","Hip Hop & Rap","Holiday","Jazz & Blues","Pop","R&B & Soul","Reggae","Rock","World"];
-const SFX_CATS = ["Alarms","Ambiences","Animals","Cartoon","Crowds","Doors","Emergency","Foley","Horror","Household","Human Sounds","Human Voices","Impacts","Office","Science Fiction","Sports","Tools","Transportation","Water","Weapons","Weather"];
+const GENRES = ["Alternative & Punk","Ambient","Children's","Cinematic","Classical","Country & Folk","Dance & Electronic","Hip Hop & Rap","Holiday","Jazz & Blues","Pop","R&B & Soul","Reggae","Rock","World"];
 const MOODS = ["Angry","Bright","Calm","Dark","Dramatic","Funky","Happy","Inspirational","Romantic","Sad"];
 
-const streamUrl = t => t.d ? `https://docs.google.com/uc?export=open&id=${t.d}` : null;
+/* Google Drive stream candidates, tried in order until one plays.
+   drive.usercontent.google.com is the host that serves raw file bytes today;
+   the older uc endpoints are kept as fallbacks. */
+const streamCandidates = t => t.d ? [
+  `https://drive.usercontent.google.com/download?id=${t.d}&export=download`,
+  `https://docs.google.com/uc?export=download&id=${t.d}`,
+  `https://drive.google.com/uc?export=download&id=${t.d}`
+] : [];
 const dlUrl = t => t.d ? `https://drive.google.com/uc?export=download&id=${t.d}` : `https://www.youtube.com/audiolibrary_download?vid=${t.v}`;
 const fmt = s => `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
 const needsCredit = t => t.lic >= 3;
@@ -235,13 +233,13 @@ function toast(msg){
 /* ---------- Filtering ---------- */
 function applyFilters(){
   const q = state.q.trim().toLowerCase();
-  let rows = state.all.filter(t => t.k === state.kind);
+  let rows = state.all;
   if (state.genre) rows = rows.filter(t => t.g === state.genre);
-  if (state.mood && state.kind === 'music') rows = rows.filter(t => t.m === state.mood);
+  if (state.mood) rows = rows.filter(t => t.m === state.mood);
   if (state.noAttrib) rows = rows.filter(t => !needsCredit(t));
   if (q) rows = rows.filter(t => t.t.toLowerCase().includes(q) || t.a.toLowerCase().includes(q));
   const s = state.sort;
-  rows.sort((a,b) =>
+  rows = rows.slice().sort((a,b) =>
     s === 'az' ? a.t.localeCompare(b.t) :
     s === 'za' ? b.t.localeCompare(a.t) :
     s === 'long' ? b.l - a.l :
@@ -291,23 +289,39 @@ function rowEl(t){
 /* ---------- Player ---------- */
 const audio = $('#audio');
 let current = null;
+let sources = [];
+let srcIdx = 0;
 
 function togglePlay(t){
   if (current && current.v === t.v){
     audio.paused ? audio.play() : audio.pause();
     return;
   }
-  const url = streamUrl(t);
-  if (!url){ toast('No preview stream for this one — use download instead.'); return; }
+  sources = streamCandidates(t);
+  if (!sources.length){ toast('No preview stream for this one — use download instead.'); return; }
   current = t;
   state.playingVid = t.v;
-  audio.src = url;
-  audio.play().catch(() => toast('Preview couldn\u2019t load — the mirror may be busy. Try download.'));
+  srcIdx = 0;
+  audio.src = sources[0];
+  audio.play().catch(() => {});
   $('#dockTitle').textContent = t.t + (t.a ? ' — ' + t.a : '');
+  $('#dockSub').textContent = '0:00 / ' + fmt(t.l);
+  $('#progressfill').style.width = '0%';
   $('#dock').classList.add('show');
   document.body.style.setProperty('--dock','96px');
   refreshRows();
 }
+
+audio.addEventListener('error', () => {
+  if (!current) return;
+  srcIdx++;
+  if (srcIdx < sources.length){
+    audio.src = sources[srcIdx];
+    audio.play().catch(() => {});
+  } else {
+    toast('Preview couldn\u2019t load from any mirror. Download still works.');
+  }
+});
 
 function refreshRows(){
   document.querySelectorAll('.track').forEach(el => {
@@ -330,7 +344,6 @@ audio.addEventListener('timeupdate', () => {
   $('#progressfill').style.width = (audio.currentTime / audio.duration * 100) + '%';
   $('#dockSub').textContent = `${fmt(audio.currentTime)} / ${fmt(audio.duration)}`;
 });
-audio.addEventListener('error', () => { if (current) toast('Stream failed to load. Downloads usually still work.'); });
 
 $('#dockPlay').addEventListener('click', () => { if (current) audio.paused ? audio.play() : audio.pause(); });
 $('#dockClose').addEventListener('click', () => {
@@ -368,9 +381,7 @@ function download(t){
 /* ---------- Chips & controls ---------- */
 function buildChips(){
   const gwrap = $('#genreChips'); gwrap.innerHTML = '';
-  const cats = state.kind === 'music' ? MUSIC_GENRES : SFX_CATS;
-  $('#genreLabel').textContent = state.kind === 'music' ? 'Genre' : 'Category';
-  cats.forEach(g => {
+  GENRES.forEach(g => {
     const b = document.createElement('button');
     b.className = 'chip' + (state.genre === g ? ' on' : '');
     b.textContent = g;
@@ -378,7 +389,6 @@ function buildChips(){
     gwrap.appendChild(b);
   });
   const mwrap = $('#moodChips'); mwrap.innerHTML = '';
-  $('#moodRow').style.display = state.kind === 'music' ? '' : 'none';
   MOODS.forEach(m => {
     const b = document.createElement('button');
     b.className = 'chip' + (state.mood === m ? ' on' : '');
@@ -387,19 +397,6 @@ function buildChips(){
     mwrap.appendChild(b);
   });
 }
-
-document.querySelectorAll('#tabRow .tab').forEach(tab => {
-  tab.addEventListener('click', () => {
-    if (state.kind === tab.dataset.kind) return;
-    state.kind = tab.dataset.kind;
-    state.genre = null; state.mood = null;
-    document.querySelectorAll('#tabRow .tab').forEach(x => {
-      x.classList.toggle('on', x === tab);
-      x.classList.toggle('sfx', x === tab && tab.dataset.kind === 'sfx');
-    });
-    buildChips(); applyFilters();
-  });
-});
 
 $('#attribChip').addEventListener('click', e => {
   state.noAttrib = !state.noAttrib;
@@ -429,9 +426,7 @@ fetch('tracks.json')
   .then(r => { if (!r.ok) throw 0; return r.json(); })
   .then(data => {
     state.all = data;
-    const m = data.filter(t => t.k === 'music').length;
-    const s = data.length - m;
-    $('#libCount').textContent = `${m.toLocaleString()} tracks · ${s.toLocaleString()} sfx`;
+    $('#libCount').textContent = `${data.length.toLocaleString()} tracks`;
     buildChips();
     applyFilters();
   })
